@@ -1,0 +1,13 @@
+"Enrus Proxy.app" is a tiny app bundle: Contents/MacOS/enrus-proxy is a
+bash script that runs Contents/Resources/install-mac.sh with GUI=1, so the
+installer shows Mac pop-ups instead of needing Terminal.
+
+If you change ../install-mac.sh, copy it into the app and rebuild the zip:
+
+  cp ../install-mac.sh "Enrus Proxy.app/Contents/Resources/install-mac.sh"
+  rm -f ../Enrus-Proxy-Mac.zip && zip -qry ../Enrus-Proxy-Mac.zip "Enrus Proxy.app"
+
+(Use `zip`, not Finder's Compress, so the script keeps its executable bit.)
+
+The app isn't signed by Apple, so the first time macOS blocks it:
+System Settings > Privacy & Security > scroll down > "Open Anyway".

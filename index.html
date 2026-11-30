@@ -1196,6 +1196,9 @@
   }
   .pb-btn:hover { filter: brightness(1.1); }
   .pb-msg { font-size: 12px; color: var(--text-faint); }
+  .pb-alt { margin: 4px 0 6px 36px; font-size: 12.5px; color: var(--text-dim); }
+  .pb-alt summary { cursor: pointer; color: var(--text-faint); }
+  .pb-alt summary:hover { color: var(--text); }
   .pb-msg.bad { color: #ff7a8f; }
   /* ---------- SERVICE SWITCHER (from index (2).html) ---------- */
     .dropdown { position: relative; display: inline-block; }
@@ -2198,13 +2201,18 @@
     <div class="pb-view" id="pbSetup">
       <div class="pb-inner">
         <h2>Start the proxy</h2>
-        <p>This browser loads pages through <b>proxy-browser</b>, a small program that runs on your computer. It isn't running right now. Set it up once and it'll start by itself from then on.</p>
+        <p>This browser loads pages through <b>proxy-browser</b>, a small program that runs on your computer. It isn't running right now. Install it once (no Terminal needed) and it'll start by itself from then on.</p>
         <div class="pb-card">
-          <div class="pb-step"><span class="pb-step-n">1</span><div>Install <b>Node.js</b> (the LTS version) from <b>nodejs.org</b> if you haven't.</div></div>
-          <div class="pb-step"><span class="pb-step-n">2</span><div><b>Mac:</b> open the <b>Terminal</b> app, paste this, press Enter. You only do this once — after that the proxy starts by itself every time you log in.
+          <div class="pb-step"><span class="pb-step-n">1</span><div><b>Download the installer</b> (Mac).
+            <div class="pb-row" style="margin-top:8px;"><a class="pb-btn" id="pbDownload" href="https://yfuyfufyugufy.github.io/Enrus/proxy-browser/Enrus-Proxy-Mac.zip" download style="text-decoration:none;">⬇ Download installer</a></div></div></div>
+          <div class="pb-step"><span class="pb-step-n">2</span><div>Open the download and double-click <b>Enrus Proxy</b>, then press <b>Install</b>. It gets everything it needs (even Node.js) and starts by itself every time you log in. No Terminal needed.</div></div>
+          <div class="pb-step"><span class="pb-step-n">3</span><div>If your Mac says it <b>can't be opened</b>: go to <b>System Settings → Privacy &amp; Security</b>, scroll down and click <b>Open Anyway</b> next to Enrus Proxy. (It's not signed by Apple, so macOS asks the first time.)</div></div>
+          <div class="pb-step"><span class="pb-step-n">4</span><div>When it says <b>Done</b>, press <b>Try again</b>. If your browser asks about local network access, press <b>Allow</b>.</div></div>
+          <details class="pb-alt">
+            <summary>Or use Terminal instead</summary>
             <span class="pb-cmd" id="pbCmd">curl -fsSL https://raw.githubusercontent.com/yfuyfufyugufy/Enrus/main/proxy-browser/install-mac.sh | bash</span>
-            <div class="pb-row" style="margin-top:8px;"><button class="pb-btn" id="pbCopy" type="button">Copy command</button></div></div></div>
-          <div class="pb-step"><span class="pb-step-n">3</span><div>When it says <b>Done</b>, press <b>Try again</b>. If your browser asks about local network access, press <b>Allow</b>.</div></div>
+            <div class="pb-row" style="margin-top:8px;"><button class="pb-btn" id="pbCopy" type="button">Copy command</button></div>
+          </details>
           <div class="pb-row">
             <label for="pbPort">Port</label>
             <input type="number" id="pbPort" value="3000">
