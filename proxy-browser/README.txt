@@ -74,6 +74,17 @@ to choose which sites it may fetch.
 4. RUN IT
 =====================================================================
 
+EASIEST (Mac): install once, starts by itself at every login
+  Paste into Terminal:
+    curl -fsSL https://raw.githubusercontent.com/yfuyfufyugufy/Enrus/main/proxy-browser/install-mac.sh | bash
+  It installs to ~/enrus-proxy and runs as a login item (launchd).
+  Restart it after editing server.js:
+    launchctl kickstart -k gui/$(id -u)/com.enrus.proxy-browser
+  Remove it:
+    bash ~/enrus-proxy/uninstall-mac.sh
+
+BY HAND (any computer):
+
   cd proxy-browser
   npm install
   npm start
