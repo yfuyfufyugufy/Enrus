@@ -5,6 +5,7 @@ import net from "node:net";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { rewriteHtml, rewriteCss } from "./rewriter.js";
+import { JSDOM } from "jsdom";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -333,6 +334,98 @@ async function proxy(req, res) {
   const buf = Buffer.from(await upstream.arrayBuffer());
   res.send(buf);
 }
+
+// ---- Search: Enrus asks here and shows the results as its own list.
+// Engines are tried in order; one that fails (e.g. DuckDuckGo blocks cloud
+// servers) is skipped for 10 minutes so searches stay fast.
+const SEARCH_ENGINES = [
+  {
+    name: "DuckDuckGo",
+    url: (q) => "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(q),
+    parse: (doc) => [...doc.querySelectorAll(".result")].map((r) => {
+      const a = r.querySelector("a.result__a");
+      if (!a) return null;
+      let href = a.getAttribute("href") || "";
+      try {
+        const u = new URL(href, "https://duckduckgo.com");
+        if (u.searchParams.get("uddg")) href = u.searchParams.get("uddg");
+        else href = u.href;
+      } catch { return null; }
+      if (/duckduckgo\.com\/y\.js/.test(href)) return null; // ads
+      const sn = r.querySelector(".result__snippet");
+      return { title: a.textContent.trim(), url: href, snippet: sn ? sn.textContent.trim() : "" };
+    }),
+  },
+  {
+    name: "Bing",
+    url: (q) => "https://www.bing.com/search?q=" + encodeURIComponent(q) + "&setlang=en",
+    parse: (doc) => [...doc.querySelectorAll("li.b_algo")].map((r) => {
+      const a = r.querySelector("h2 a");
+      if (!a) return null;
+      let href = a.getAttribute("href") || "";
+      try {
+        const u = new URL(href, "https://www.bing.com");
+        // bing.com/ck/a?...&u=a1<base64url of the real address>
+        const enc = u.hostname.endsWith("bing.com") && u.searchParams.get("u");
+        if (enc && enc.startsWith("a1")) href = Buffer.from(enc.slice(2), "base64url").toString("utf8");
+        else href = u.href;
+      } catch { return null; }
+      const sn = r.querySelector(".b_caption p, .b_lineclamp2, .b_lineclamp3, .b_paractl");
+      return { title: a.textContent.trim(), url: href, snippet: sn ? sn.textContent.trim() : "" };
+    }),
+  },
+  {
+    name: "Brave",
+    url: (q) => "https://search.brave.com/search?q=" + encodeURIComponent(q) + "&source=web",
+    parse: (doc) => [...doc.querySelectorAll('[data-type="web"]')].map((r) => {
+      const a = r.querySelector("a[href^='http']");
+      if (!a) return null;
+      const t = r.querySelector(".title, .search-snippet-title") || a;
+      const sn = r.querySelector(".snippet-description, .generic-snippet, .description");
+      return { title: t.textContent.trim(), url: a.getAttribute("href"), snippet: sn ? sn.textContent.trim() : "" };
+    }),
+  },
+];
+const engineDownUntil = new Map();
+
+r.get("/__search", async (req, res) => {
+  res.set("access-control-allow-origin", "*");
+  res.set("cache-control", "no-store");
+  const q = String(req.query.q || "").trim().slice(0, 300);
+  if (!q) return res.status(400).json({ ok: false, error: "empty search" });
+  const tried = [];
+  for (const eng of SEARCH_ENGINES) {
+    if ((engineDownUntil.get(eng.name) || 0) > Date.now()) { tried.push(eng.name + ": skipped (recently failed)"); continue; }
+    try {
+      const resp = await fetch(eng.url(q), {
+        headers: {
+          "user-agent": req.headers["user-agent"] || "Mozilla/5.0",
+          accept: "text/html,application/xhtml+xml",
+          "accept-language": req.headers["accept-language"] || "en",
+        },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const html = await resp.text();
+      const doc = new JSDOM(html).window.document;
+      const seen = new Set();
+      const results = eng.parse(doc).filter((x) => {
+        if (!x || !x.title || !/^https?:\/\//i.test(x.url) || seen.has(x.url)) return false;
+        seen.add(x.url);
+        return true;
+      }).slice(0, 20);
+      if (!results.length) throw new Error("no results found on the page (blocked or a captcha?)");
+      record({ url: eng.url(q), status: 200, note: "search via " + eng.name });
+      return res.json({ ok: true, engine: eng.name, query: q, results });
+    } catch (e) {
+      const why = (e.cause && e.cause.code) || e.message;
+      tried.push(eng.name + ": " + why);
+      engineDownUntil.set(eng.name, Date.now() + 10 * 60 * 1000);
+    }
+  }
+  console.error("[search] all engines failed: " + tried.join(" | "));
+  res.status(502).json({ ok: false, error: "No search engine answered", tried });
+});
 
 r.get("/p", proxy);
 // Forms that send data (logins, comments, search boxes that POST)
