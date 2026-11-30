@@ -1985,7 +1985,7 @@
     <h1 id="heroTitle" data-text="Enrus">Enrus</h1>
 
     <div class="home-search-bar">
-      <input type="text" id="homeSearchInput" placeholder="Search Wikipedia or enter an address…" autocomplete="off">
+      <input type="text" id="homeSearchInput" placeholder="Search the web…" autocomplete="off">
       <button id="homeSearchBtn" title="Search">&#128269;</button>
     </div>
     <div class="home-search-sub" id="homeSearchSub"></div>
@@ -2179,19 +2179,19 @@
       <button class="browser-btn" id="browserHome" title="Start page">&#8962;</button>
       <div class="browser-address">
         <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 100 20 10 10 0 000-20zm6.9 8h-3.02a15.6 15.6 0 00-1.15-4.7A8.03 8.03 0 0118.9 10zM12 4.06c.86 1.1 1.86 3 2.15 5.94H9.85c.29-2.94 1.29-4.84 2.15-5.94zM9.27 5.3A15.6 15.6 0 008.12 10H5.1a8.03 8.03 0 014.17-4.7zM5.1 14h3.02c.14 1.7.55 3.3 1.15 4.7A8.03 8.03 0 015.1 14zm4.75 0h4.3c-.29 2.94-1.29 4.84-2.15 5.94-.86-1.1-1.86-3-2.15-5.94zm5.98 4.7c.6-1.4 1.01-3 1.15-4.7h3.02a8.03 8.03 0 01-4.17 4.7z"/></svg>
-        <input type="text" id="browserAddressInput" placeholder="Search Wikipedia or enter an address" autocomplete="off" spellcheck="false">
+        <input type="text" id="browserAddressInput" placeholder="Search or enter an address" autocomplete="off" spellcheck="false">
       </div>
       <button class="pb-pill" id="pbPill" title="Proxy status — click for setup"><i></i><span id="pbPillText">proxy</span></button>
       <button class="browser-btn browser-close" id="browserClose" title="Close">&#10005;</button>
     </div>
-    <div class="browser-hint" id="browserHint">Pages load through your local proxy. Only sites on its allowlist will open.</div>
+    <div class="browser-hint" id="browserHint">Pages load through the proxy on your computer.</div>
 
     <div class="pb-view" id="pbStart">
       <div class="pb-inner">
         <h2>Browser</h2>
-        <p>Search Wikipedia from the bar above, type an address, or pick a site. Pages are fetched by the proxy running on your computer.</p>
+        <p>Search from the bar above, type any address, or pick a site. Pages are fetched by the proxy running on your computer.</p>
         <div class="pb-sites" id="pbSites"></div>
-        <div class="pb-note">Want more sites? Add them to <code>ALLOWED_HOSTS</code> in the proxy's <code>server.js</code>, then restart it.</div>
+        <div class="pb-note" id="pbNote">Want more sites? Add them to <code>ALLOWED_HOSTS</code> in the proxy's <code>server.js</code>, then restart it.</div>
       </div>
     </div>
 
@@ -2236,6 +2236,7 @@
     const pbPillText = document.getElementById('pbPillText');
     const pbPort = document.getElementById('pbPort');
     const pbMsg = document.getElementById('pbMsg');
+    const pbNote = document.getElementById('pbNote');
 
     const PB_PORT_KEY = 'enrus_proxy_port';
     let pbPortNum = 3000;
@@ -2265,11 +2266,13 @@
       return 'https://html.duckduckgo.com/html/?q=' + encodeURIComponent(s);
     }
 
-    // What the browser opens: an address, or a Wikipedia search (Wikipedia is on
-    // the proxy's default allowlist; DuckDuckGo isn't).
+    // What the browser opens: an address, or a search. DuckDuckGo's no-JS page
+    // when the proxy allows every site; Wikipedia if it's locked to a list.
+    function allowsEverything() { return !proxyInfo || (proxyInfo.allowed || []).indexOf('*') !== -1; }
     function browserTarget(str) {
       const s = str.trim();
       if (looksLikeUrl(s)) return /^https?:\/\//i.test(s) ? s : 'https://' + s;
+      if (allowsEverything()) return 'https://html.duckduckgo.com/html/?q=' + encodeURIComponent(s);
       return 'https://en.wikipedia.org/w/index.php?search=' + encodeURIComponent(s);
     }
 
@@ -2307,7 +2310,13 @@
 
     function renderSites() {
       pbSites.innerHTML = '';
-      const hosts = (proxyInfo && proxyInfo.allowed) || [];
+      let hosts = (proxyInfo && proxyInfo.allowed) || [];
+      if (hosts.indexOf('*') !== -1) {
+        hosts = ['wikipedia.org', 'developer.mozilla.org', 'news.ycombinator.com', 'github.com', 'bbc.com', 'archive.org', 'weather.gov', 'example.com'];
+        pbNote.textContent = 'Every public site is allowed — these are just suggestions. Type any address above.';
+      } else {
+        pbNote.innerHTML = 'Want more sites? Add them to <code>ALLOWED_HOSTS</code> in the proxy\'s <code>server.js</code>, then restart it.';
+      }
       hosts.forEach((host) => {
         const b = document.createElement('button');
         b.className = 'pb-site';
@@ -2364,7 +2373,7 @@
     async function showStart() {
       browserAddressInput.value = '';
       browserFrame.removeAttribute('src');
-      browserHint.textContent = 'Pages load through your local proxy. Only sites on its allowlist will open.';
+      browserHint.textContent = 'Pages load through the proxy on your computer.';
       if (await checkProxy()) showView('start');
       else { pendingUrl = null; showView('setup'); pbPort.value = pbPortNum; }
     }
@@ -2443,7 +2452,7 @@
     pbPort.addEventListener('keydown', (e) => { if (e.key === 'Enter') document.getElementById('pbRetry').click(); });
 
     browserFrame.addEventListener('load', () => {
-      if (browserFrame.getAttribute('src')) browserHint.textContent = 'Pages load through your local proxy. Only sites on its allowlist will open.';
+      if (browserFrame.getAttribute('src')) browserHint.textContent = 'Pages load through the proxy on your computer.';
     });
 
     browserClose.addEventListener('click', () => {
