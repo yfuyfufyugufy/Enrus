@@ -427,6 +427,41 @@ r.get("/__search", async (req, res) => {
   res.status(502).json({ ok: false, error: "No search engine answered", tried });
 });
 
+// ---- Can the proxy load this page? Enrus asks before opening a game through
+// the proxy, and opens it directly instead if the answer is no. Cached 30 min.
+const probeCache = new Map(); // url -> { ok, at }
+r.get("/__probe", async (req, res) => {
+  res.set("access-control-allow-origin", "*");
+  res.set("cache-control", "no-store");
+  let target;
+  try { target = new URL(String(req.query.url || "")); } catch { return res.json({ ok: false, why: "bad url" }); }
+  const hit = probeCache.get(target.href);
+  if (hit && Date.now() - hit.at < 30 * 60 * 1000) return res.json({ ok: hit.ok, why: hit.why, cached: true });
+  let ok = false, why = "";
+  const problem = await checkTarget(target);
+  if (problem) why = problem;
+  else {
+    try {
+      const resp = await fetch(target, {
+        headers: { "user-agent": req.headers["user-agent"] || "Mozilla/5.0", accept: "text/html,*/*" },
+        redirect: "follow",
+        signal: AbortSignal.timeout(8000),
+      });
+      const type = resp.headers.get("content-type") || "";
+      const text = type.includes("text/html") ? await resp.text() : "";
+      // Cloudflare/bot-check pages come back as 403/503 or with these markers
+      const challenge = /cf-chl|challenge-platform|Just a moment\.\.\.|Attention Required/i.test(text);
+      ok = resp.ok && !challenge;
+      why = ok ? "" : challenge ? "bot check" : "HTTP " + resp.status;
+    } catch (e) {
+      why = (e.cause && e.cause.code) || e.message;
+    }
+  }
+  probeCache.set(target.href, { ok, why, at: Date.now() });
+  if (probeCache.size > 2000) probeCache.clear();
+  res.json({ ok, why });
+});
+
 r.get("/p", proxy);
 // Forms that send data (logins, comments, search boxes that POST)
 r.post("/p", express.raw({ type: () => true, limit: "20mb" }), proxy);
