@@ -24,10 +24,51 @@ if (HOSTED && KEY.length < 16) {
 }
 const HOST = HOSTED ? "0.0.0.0" : "127.0.0.1";
 const PREFIX = HOSTED ? "/k/" + KEY : "";
-function keyOk(given) {
-  const a = Buffer.from(String(given || ""));
-  const b = Buffer.from(KEY);
+function sameText(x, y) {
+  const a = Buffer.from(String(x || ""));
+  const b = Buffer.from(String(y || ""));
   return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// ---- Passes: let visitors of your own site use the hosted proxy without a key.
+// The Enrus page proves it's a real person with Cloudflare Turnstile, sends the
+// result to /__pass, and gets back a pass that works like a key for a few hours.
+// Needs TURNSTILE_SECRET. SITE_ORIGINS lists the sites allowed to ask for passes.
+const TURNSTILE_SECRET = process.env.TURNSTILE_SECRET || "";
+const SITE_ORIGINS = (process.env.SITE_ORIGINS || "https://yfuyfufyugufy.github.io")
+  .split(",").map((o) => o.trim().replace(/\/$/, "")).filter(Boolean);
+const SITE_HOSTNAMES = SITE_ORIGINS.map((o) => { try { return new URL(o).hostname; } catch { return ""; } });
+const PASS_HOURS = Number(process.env.PASS_HOURS) || 6;
+const PASS_SECRET = crypto.createHash("sha256").update("enrus-pass:" + KEY).digest();
+function passSig(exp36) {
+  return crypto.createHmac("sha256", PASS_SECRET).update(exp36).digest("base64url").slice(0, 32);
+}
+function makePass() {
+  const exp = Date.now() + PASS_HOURS * 3600 * 1000;
+  const e = exp.toString(36);
+  return { pass: "p" + e + "_" + passSig(e), expires: exp };
+}
+function passOk(given) {
+  const m = /^p([0-9a-z]+)_([A-Za-z0-9_-]{32})$/.exec(String(given || ""));
+  if (!m) return false;
+  if (!(parseInt(m[1], 36) > Date.now())) return false;
+  return sameText(passSig(m[1]), m[2]);
+}
+// The owner's PROXY_KEY always works; a valid pass works until it expires.
+function keyOk(given) {
+  return sameText(given, KEY) || passOk(given);
+}
+
+// ---- Speed limit per visitor (hosted mode only).
+const RATE_PER_MIN = Number(process.env.RATE_PER_MIN) || 600;
+const buckets = new Map(); // ip -> { n, reset }
+function overLimit(ip, limit) {
+  const now = Date.now();
+  let b = buckets.get(ip);
+  if (!b || now > b.reset) { b = { n: 0, reset: now + 60000 }; buckets.set(ip, b); }
+  b.n += 1;
+  if (buckets.size > 5000) for (const [k, v] of buckets) if (now > v.reset) buckets.delete(k);
+  return b.n > limit;
 }
 const MAX_REDIRECTS = 8;
 
@@ -164,7 +205,7 @@ r.get("/__check", (_req, res) => {
 app.get("/__info", (_req, res) => {
   res.set("access-control-allow-origin", "*");
   res.set("access-control-allow-private-network", "true");
-  res.json({ ok: true, name: "proxy-browser", allowed: ALLOWED_HOSTS, hosted: HOSTED });
+  res.json({ ok: true, name: "proxy-browser", allowed: ALLOWED_HOSTS, hosted: HOSTED, passes: HOSTED && !!TURNSTILE_SECRET });
 });
 app.options("/__info", (_req, res) => {
   res.set("access-control-allow-origin", "*");
@@ -277,11 +318,11 @@ async function proxy(req, res) {
 
   if (type.includes("text/html")) {
     const html = await upstream.text();
-    return res.send(rewriteHtml(html, finalUrl, PREFIX));
+    return res.send(rewriteHtml(html, finalUrl, req.baseUrl || ""));
   }
   if (type.includes("text/css")) {
     const css = await upstream.text();
-    return res.send(rewriteCss(css, finalUrl, PREFIX));
+    return res.send(rewriteCss(css, finalUrl, req.baseUrl || ""));
   }
 
   const buf = Buffer.from(await upstream.arrayBuffer());
@@ -295,10 +336,47 @@ r.put("/p", express.raw({ type: () => true, limit: "20mb" }), proxy);
 r.delete("/p", express.raw({ type: () => true, limit: "20mb" }), proxy);
 
 if (HOSTED) {
+  // Your site asks for a pass here (after the Turnstile check).
+  const passCors = (req, res) => {
+    const origin = String(req.headers.origin || "").replace(/\/$/, "");
+    if (SITE_ORIGINS.includes(origin)) {
+      res.set("access-control-allow-origin", origin);
+      res.set("vary", "Origin");
+      res.set("access-control-allow-headers", "content-type");
+      res.set("access-control-allow-methods", "POST, OPTIONS");
+    }
+    return SITE_ORIGINS.includes(origin);
+  };
+  app.options("/__pass", (req, res) => { passCors(req, res); res.sendStatus(204); });
+  app.post("/__pass", express.json({ limit: "10kb" }), async (req, res) => {
+    if (!passCors(req, res)) return res.status(403).json({ ok: false, error: "not allowed from this site" });
+    if (!TURNSTILE_SECRET) return res.status(503).json({ ok: false, error: "passes aren't set up (no TURNSTILE_SECRET)" });
+    if (overLimit("pass:" + req.ip, 20)) return res.status(429).json({ ok: false, error: "too many tries, wait a minute" });
+    const token = req.body && typeof req.body.token === "string" ? req.body.token : "";
+    if (!token) return res.status(400).json({ ok: false, error: "missing token" });
+    try {
+      const form = new URLSearchParams({ secret: TURNSTILE_SECRET, response: token, remoteip: req.ip || "" });
+      const v = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST", body: form });
+      const data = await v.json();
+      if (!data.success) return res.status(403).json({ ok: false, error: "human check failed" });
+      if (data.hostname && !SITE_HOSTNAMES.includes(data.hostname)) {
+        return res.status(403).json({ ok: false, error: "check came from another site" });
+      }
+      return res.json({ ok: true, ...makePass() });
+    } catch (e) {
+      return res.status(502).json({ ok: false, error: "couldn't reach Cloudflare to check" });
+    }
+  });
+
   app.use("/k/:key", (req, res, next) => {
-    if (keyOk(req.params.key)) return next();
-    res.set("access-control-allow-origin", "*");
-    res.status(401).send("Wrong key.");
+    if (!keyOk(req.params.key)) {
+      res.set("access-control-allow-origin", "*");
+      return res.status(401).send("Wrong key, or your pass has expired.");
+    }
+    if (!sameText(req.params.key, KEY) && overLimit(req.ip, RATE_PER_MIN)) {
+      return res.status(429).send("Slow down — too many requests. Try again in a minute.");
+    }
+    next();
   }, r);
   app.get("/", (_req, res) => res.type("text").send("proxy-browser is running. Open /k/<your key>/ to use it."));
 } else {
@@ -312,9 +390,16 @@ app.use((req, res, next) => {
   const ref = req.headers.referer;
   if (!ref) return next();
   let base;
+  let fallbackPrefix = "";
   try {
     const rf = new URL(ref);
-    if (rf.pathname !== PREFIX + "/p") return next(); // also checks the key when hosted
+    if (HOSTED) {
+      const m = /^\/k\/([^/]+)\/p$/.exec(rf.pathname);
+      if (!m || !keyOk(m[1])) return next();
+      fallbackPrefix = "/k/" + m[1];
+    } else if (rf.pathname !== "/p") {
+      return next();
+    }
     const q = rf.searchParams;
     base = q.get("url") || q.get("__target");
     if (!base) return next();
@@ -327,7 +412,7 @@ app.use((req, res, next) => {
   } catch {
     return next();
   }
-  res.redirect(307, PREFIX + "/p?url=" + encodeURIComponent(real.href));
+  res.redirect(307, fallbackPrefix + "/p?url=" + encodeURIComponent(real.href));
 });
 
 app.listen(PORT, HOST, () => {
