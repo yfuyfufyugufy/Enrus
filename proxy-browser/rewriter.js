@@ -57,6 +57,58 @@ export function rewriteCss(css, base) {
     });
 }
 
+
+// Runs first inside every proxied page: sends URLs that the page's own scripts
+// build (fetch, XHR, new images/scripts, window.open, history) through the proxy
+// too, resolving them against the REAL page address, not the proxy's.
+function shimScript(baseUrl) {
+  return `(function(){
+  var BASE=${JSON.stringify(baseUrl)},P='/p?url=';
+  function rw(u){
+    try{
+      if(u==null)return u;
+      var s=String(u);
+      if(!s||s.indexOf(P)===0||/^(data|blob|javascript|about|mailto|tel):/i.test(s))return u;
+      var a=new URL(s,BASE);
+      if(a.protocol!=='http:'&&a.protocol!=='https:')return u;
+      if(a.origin===location.origin&&a.pathname==='/p')return u;
+      return P+encodeURIComponent(a.href);
+    }catch(e){return u;}
+  }
+  var f=window.fetch;
+  if(f)window.fetch=function(i,o){
+    try{
+      if(typeof i==='string'||i instanceof URL)i=rw(i);
+      else if(i&&i.url)i=new Request(rw(i.url),i);
+    }catch(e){}
+    return f.call(this,i,o);
+  };
+  var xo=XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open=function(m,u){arguments[1]=rw(u);return xo.apply(this,arguments);};
+  var wo=window.open;
+  window.open=function(u){if(u)arguments[0]=rw(u);return wo.apply(this,arguments);};
+  ['pushState','replaceState'].forEach(function(k){
+    var o=history[k];
+    history[k]=function(s,t,u){if(u!=null)arguments[2]=rw(u);return o.apply(this,arguments);};
+  });
+  [[window.HTMLImageElement,'src'],[window.HTMLScriptElement,'src'],[window.HTMLIFrameElement,'src'],
+   [window.HTMLLinkElement,'href'],[window.HTMLSourceElement,'src'],[window.HTMLMediaElement,'src'],
+   [window.HTMLFormElement,'action'],[window.HTMLAnchorElement,'href']].forEach(function(p){
+    if(!p[0])return;
+    var d=Object.getOwnPropertyDescriptor(p[0].prototype,p[1]);
+    if(!d||!d.set)return;
+    Object.defineProperty(p[0].prototype,p[1],{get:d.get,set:function(v){d.set.call(this,rw(v));},configurable:true,enumerable:d.enumerable});
+  });
+  var sa=Element.prototype.setAttribute;
+  Element.prototype.setAttribute=function(n,v){
+    var l=String(n).toLowerCase();
+    if((l==='src'||l==='href'||l==='action'||l==='poster')&&typeof v==='string')v=rw(v);
+    return sa.call(this,n,v);
+  };
+  if(navigator.sendBeacon){var sb=navigator.sendBeacon.bind(navigator);navigator.sendBeacon=function(u,d){return sb(rw(u),d);};}
+})();`;
+}
+
 export function rewriteHtml(html, finalUrl) {
   const dom = new JSDOM(html, { url: finalUrl });
   const { document } = dom.window;
@@ -111,6 +163,21 @@ export function rewriteHtml(html, finalUrl) {
 
   // <base> would send relative URLs back to the origin site.
   for (const base of document.querySelectorAll("base")) base.remove();
+
+  // The script shim must run before the page's own scripts.
+  const shimEl = document.createElement("script");
+  shimEl.textContent = shimScript(baseUrl);
+  let head = document.head;
+  if (!head) {
+    head = document.createElement("head");
+    document.documentElement.insertBefore(head, document.documentElement.firstChild);
+  }
+  head.insertBefore(shimEl, head.firstChild);
+
+  // CSP would block the shim (and the rewritten URLs) — drop CSP meta tags.
+  for (const m of document.querySelectorAll('meta[http-equiv]')) {
+    if (/content-security-policy/i.test(m.getAttribute("http-equiv"))) m.remove();
+  }
 
   // A note the user can always see.
   const banner = document.createElement("div");

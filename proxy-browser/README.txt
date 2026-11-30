@@ -16,6 +16,7 @@ CONTENTS
   7. Troubleshooting
   8. Security notes
   9. Changes from the original guide
+ 10. "All sites" mode (current default)
 
 =====================================================================
 0. WHAT THIS IS / WHAT IT DELIBERATELY IS NOT
@@ -186,6 +187,42 @@ SSRF vulnerability if it is exposed.
 The tool is meant to run on your machine, for your own debugging, and
 to say plainly what it is while doing it.
 =====================================================================
+=====================================================================
+10. "ALL SITES" MODE (current default)
+=====================================================================
+
+ALLOWED_HOSTS is now ["*"]: any public website. To lock it down again,
+replace it with a list of domains and restart.
+
+What still keeps it safe:
+  - It only listens on 127.0.0.1, so other computers can't use it.
+  - Raw IPs, localhost, *.local / *.internal / *.lan, bare names like
+    "router", and BLOCKED_HOSTS are always refused.
+  - Every site name is looked up first, and anything that points at a
+    private address (127.x, 10.x, 172.16-31.x, 192.168.x, 169.254.x,
+    100.64-127.x, IPv6 private/link-local) is refused — so a public
+    name can't be used to reach your router or your own computer.
+  - The same checks run again on every redirect.
+
+What changed to make more sites work:
+  - The visiting browser's own User-Agent is passed on (plus a
+    "Via: 1.1 proxy-browser" header) instead of the tool's name, because
+    many sites refuse unknown programs.
+  - POST/PUT/DELETE forms are proxied (logins, comments).
+  - A small in-memory cookie jar keeps sessions between pages. It is
+    forgotten when the proxy stops. Don't log into anything sensitive
+    through it.
+  - A script shim at the top of every page sends fetch/XHR, images and
+    scripts added later, window.open and history changes through the
+    proxy. CSP meta tags are removed so the shim can run.
+  - A Referer-based fallback catches any URL the shim missed (like
+    location.href = "/page") and sends it to the right site.
+
+Still won't work well: WebSockets (live chat, multiplayer games), video
+sites that stream with signed/encrypted URLs (e.g. YouTube), Google
+sign-in and other heavy anti-bot logins, and sites that check where
+their scripts are running from.
+
 =====================================================================
 9. CHANGES FROM THE ORIGINAL GUIDE
 =====================================================================
