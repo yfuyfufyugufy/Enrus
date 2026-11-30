@@ -296,8 +296,13 @@ async function proxy(req, res) {
     ({ res: upstream, finalUrl } = await fetchChecked(target, { method: req.method, headers, body, jar: jarFor(HOSTED ? req.ip : "local") }));
   } catch (err) {
     const status = err.status || 502;
-    record({ url: target.href, status, note: String(err.message || err) });
-    return res.status(status).send((status === 502 ? "Upstream fetch failed: " : "") + err.message);
+    // Node's fetch only says "fetch failed"; the real reason is in err.cause.
+    const c = err.cause;
+    const why = c ? [c.code, c.message].filter(Boolean).join(" ") : "";
+    const msg = err.message + (why && why !== err.message ? " (" + why + ")" : "");
+    record({ url: target.href, status, note: msg });
+    console.error("[proxy] " + status + " " + target.href + " — " + msg);
+    return res.status(status).send((status === 502 ? "Upstream fetch failed: " : "") + msg);
   }
 
   const type =
