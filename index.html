@@ -2200,8 +2200,8 @@
 
     <div class="pb-view" id="pbSetup">
       <div class="pb-inner">
-        <h2>Start the proxy</h2>
-        <p>This browser loads pages through <b>proxy-browser</b>, a small program that runs on your computer. It isn't running right now. Install it once (no Terminal needed) and it'll start by itself from then on.</p>
+        <h2 id="pbSetupTitle">Start the proxy</h2>
+        <p id="pbSetupIntro">This browser loads pages through <b>proxy-browser</b>, a small program that runs on your computer. It isn't running right now. Install it once (no Terminal needed) and it'll start by itself from then on.</p>
         <div class="pb-card">
           <div class="pb-step"><span class="pb-step-n">1</span><div><b>Download the installer</b> (Mac).
             <div class="pb-row" style="margin-top:8px;"><a class="pb-btn" id="pbDownload" href="https://yfuyfufyugufy.github.io/Enrus/proxy-browser/Enrus-Proxy-Mac.zip" download style="text-decoration:none;">⬇ Download installer</a></div></div></div>
@@ -2218,6 +2218,18 @@
             <input type="number" id="pbPort" value="3000">
             <button class="pb-btn" id="pbRetry">Try again</button>
             <span class="pb-msg" id="pbMsg"></span>
+          </div>
+        </div>
+        <div class="pb-card" style="margin-top:14px;">
+          <div class="pb-step" style="margin-bottom:6px;"><span class="pb-step-n">☁</span><div><b>Or use a hosted proxy</b> — works on any computer with nothing installed. Put proxy-browser on a free host (see <code>render.yaml</code> in the repo), then paste its address and key here.</div></div>
+          <div class="pb-row" style="margin-top:6px;">
+            <input type="text" id="pbHostUrl" placeholder="https://enrus-proxy.onrender.com" style="flex:1;min-width:200px;width:auto;" spellcheck="false" autocomplete="off">
+            <input type="password" id="pbHostKey" placeholder="PROXY_KEY" style="flex:1;min-width:160px;width:auto;" spellcheck="false" autocomplete="off">
+          </div>
+          <div class="pb-row" style="margin-top:10px;">
+            <button class="pb-btn" id="pbUseHosted" type="button">Use hosted proxy</button>
+            <button class="pb-btn" id="pbUseLocal" type="button" style="background:var(--surface-3);">Use this computer instead</button>
+            <span class="pb-msg" id="pbHostMsg"></span>
           </div>
         </div>
       </div>
@@ -2249,7 +2261,12 @@
     const PB_PORT_KEY = 'enrus_proxy_port';
     let pbPortNum = 3000;
     try { pbPortNum = Number(localStorage.getItem(PB_PORT_KEY)) || 3000; } catch (e) {}
-    const pbOrigin = () => 'http://localhost:' + pbPortNum;
+    // Hosted proxy (optional): { url, key } — saved only in this browser.
+    const PB_HOSTED_KEY = 'enrus_proxy_hosted';
+    let pbHosted = null;
+    try { pbHosted = JSON.parse(localStorage.getItem(PB_HOSTED_KEY)) || null; } catch (e) {}
+    const pbOrigin = () => pbHosted ? new URL(pbHosted.url).origin : 'http://localhost:' + pbPortNum;
+    const pbPrefix = () => pbHosted ? '/k/' + pbHosted.key : '';
 
     let tabHistory = [];
     let tabIndex = -1;
@@ -2284,7 +2301,14 @@
       return 'https://en.wikipedia.org/w/index.php?search=' + encodeURIComponent(s);
     }
 
+    function pbHintText() {
+      return pbHosted ? 'Pages load through your hosted proxy.' : 'Pages load through the proxy on your computer.';
+    }
     function showView(which) {
+      if (which === 'setup') {
+        document.getElementById('pbSetupTitle').textContent = proxyUp ? 'Proxy settings' : 'Start the proxy';
+        document.getElementById('pbSetupIntro').style.display = proxyUp ? 'none' : '';
+      }
       pbStart.classList.toggle('show', which === 'start');
       pbSetup.classList.toggle('show', which === 'setup');
       browserFrame.style.display = which === 'frame' ? '' : 'none';
@@ -2295,21 +2319,29 @@
       pbPillText.textContent = text;
     }
 
+    let pbCheckError = '';
     async function checkProxy() {
-      setPill('wait', 'checking…');
+      pbCheckError = '';
+      setPill('wait', pbHosted ? 'waking up…' : 'checking…');
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 2500);
+      // free hosts sleep when idle and can take ~1 minute to wake up
+      const timer = setTimeout(() => ctrl.abort(), pbHosted ? 70000 : 2500);
       try {
         const res = await fetch(pbOrigin() + '/__info', { cache: 'no-store', signal: ctrl.signal });
         const info = await res.json();
         if (!info || !info.ok) throw new Error('not the proxy');
+        if (pbHosted) {
+          const chk = await fetch(pbOrigin() + pbPrefix() + '/__check', { cache: 'no-store', signal: ctrl.signal });
+          if (!chk.ok) { pbCheckError = 'key'; throw new Error('wrong key'); }
+        }
         proxyUp = true;
         proxyInfo = info;
-        setPill('on', 'proxy :' + pbPortNum);
+        setPill('on', pbHosted ? 'hosted proxy' : 'proxy :' + pbPortNum);
         renderSites();
       } catch (e) {
         proxyUp = false;
-        setPill('off', 'proxy off');
+        if (!pbCheckError) pbCheckError = 'reach';
+        setPill('off', pbHosted ? 'hosted: off' : 'proxy off');
       } finally {
         clearTimeout(timer);
       }
@@ -2354,8 +2386,8 @@
       }
       showView('frame');
       expectingLoad = true;
-      browserHint.textContent = 'Loading ' + url + ' through your local proxy…';
-      browserFrame.src = pbOrigin() + '/p?url=' + encodeURIComponent(url);
+      browserHint.textContent = 'Loading ' + url + (pbHosted ? ' through your hosted proxy…' : ' through your local proxy…');
+      browserFrame.src = pbOrigin() + pbPrefix() + '/p?url=' + encodeURIComponent(url);
     }
 
     function updateNavButtons() {
@@ -2381,7 +2413,7 @@
     async function showStart() {
       browserAddressInput.value = '';
       browserFrame.removeAttribute('src');
-      browserHint.textContent = 'Pages load through the proxy on your computer.';
+      browserHint.textContent = pbHintText();
       if (await checkProxy()) showView('start');
       else { pendingUrl = null; showView('setup'); pbPort.value = pbPortNum; }
     }
@@ -2427,7 +2459,49 @@
     });
 
     browserHome.addEventListener('click', showStart);
+    const pbHostUrl = document.getElementById('pbHostUrl');
+    const pbHostKey = document.getElementById('pbHostKey');
+    const pbHostMsg = document.getElementById('pbHostMsg');
+    function fillHostedFields() {
+      pbHostUrl.value = pbHosted ? pbHosted.url : '';
+      pbHostKey.value = pbHosted ? pbHosted.key : '';
+      pbHostMsg.className = 'pb-msg';
+      pbHostMsg.textContent = pbHosted ? 'Using the hosted proxy.' : 'Using this computer.';
+    }
+    fillHostedFields();
+    document.getElementById('pbUseHosted').addEventListener('click', async () => {
+      let url = pbHostUrl.value.trim();
+      const key = pbHostKey.value.trim().replace(/[^A-Za-z0-9_-]/g, '');
+      if (url && !/^https?:\/\//i.test(url)) url = 'https://' + url;
+      try { new URL(url); } catch (e) { url = ''; }
+      if (!url || key.length < 16) {
+        pbHostMsg.className = 'pb-msg bad';
+        pbHostMsg.textContent = 'Paste the proxy address and its key (16+ characters).';
+        return;
+      }
+      pbHosted = { url: url, key: key };
+      try { localStorage.setItem(PB_HOSTED_KEY, JSON.stringify(pbHosted)); } catch (e) {}
+      proxyUp = false;
+      pbHostMsg.className = 'pb-msg';
+      pbHostMsg.textContent = 'Connecting… (can take up to a minute if the host was asleep)';
+      if (await checkProxy()) {
+        pbHostMsg.textContent = 'Connected!';
+        browserHint.textContent = pbHintText();
+        if (pendingUrl) { const u = pendingUrl; pendingUrl = null; loadIntoFrame(u); } else showView('start');
+      } else {
+        pbHostMsg.className = 'pb-msg bad';
+        pbHostMsg.textContent = pbCheckError === 'key' ? 'The proxy answered, but that key is wrong.' : 'Couldn\'t reach that address. Is it right, and is the service running?';
+      }
+    });
+    document.getElementById('pbUseLocal').addEventListener('click', async () => {
+      pbHosted = null;
+      try { localStorage.removeItem(PB_HOSTED_KEY); } catch (e) {}
+      proxyUp = false;
+      fillHostedFields();
+      if (await checkProxy()) showStart();
+    });
     pbPill.addEventListener('click', async () => {
+      if (proxyUp) { fillHostedFields(); showView('setup'); return; }
       if (await checkProxy()) {
         if (pbSetup.classList.contains('show')) showStart();
         return;
@@ -2460,7 +2534,7 @@
     pbPort.addEventListener('keydown', (e) => { if (e.key === 'Enter') document.getElementById('pbRetry').click(); });
 
     browserFrame.addEventListener('load', () => {
-      if (browserFrame.getAttribute('src')) browserHint.textContent = 'Pages load through the proxy on your computer.';
+      if (browserFrame.getAttribute('src')) browserHint.textContent = pbHintText();
     });
 
     browserClose.addEventListener('click', () => {

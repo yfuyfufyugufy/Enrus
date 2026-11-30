@@ -2,13 +2,33 @@ import express from "express";
 import path from "node:path";
 import dns from "node:dns";
 import net from "node:net";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { rewriteHtml, rewriteCss } from "./rewriter.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const PORT = process.env.PORT || 3000;
-const HOST = "127.0.0.1"; // localhost only — never bind this to a public interface
+
+// ---- Two ways to run:
+//  * On your own computer (default): listens on 127.0.0.1 only, no key needed.
+//  * Hosted on a server: set PROXY_KEY (a long random secret). It then listens
+//    publicly, and every page lives under /k/<PROXY_KEY>/ — no key, no proxy.
+// Only letters, digits, - and _ are kept so the key is safe inside a URL
+// (Render's generated keys can contain + / =).
+const KEY = (process.env.PROXY_KEY || "").replace(/[^A-Za-z0-9_-]/g, "");
+const HOSTED = KEY !== "";
+if (HOSTED && KEY.length < 16) {
+  console.error("PROXY_KEY must be at least 16 characters. Refusing to start an easy-to-guess public proxy.");
+  process.exit(1);
+}
+const HOST = HOSTED ? "0.0.0.0" : "127.0.0.1";
+const PREFIX = HOSTED ? "/k/" + KEY : "";
+function keyOk(given) {
+  const a = Buffer.from(String(given || ""));
+  const b = Buffer.from(KEY);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 const MAX_REDIRECTS = 8;
 
 // ---- Which sites the proxy may fetch.
@@ -80,8 +100,13 @@ async function checkTarget(url) {
 
 // ---- Tiny cookie jar so sessions survive between pages (in memory only,
 // forgotten when the proxy stops).
-const jar = new Map(); // domain -> Map(name -> value)
-function storeCookies(url, setCookies) {
+// Hosted: one jar per visitor (by IP) so people sharing the key don't share logins.
+const jars = new Map(); // client -> Map(domain -> Map(name -> value))
+function jarFor(client) {
+  if (!jars.has(client)) jars.set(client, new Map());
+  return jars.get(client);
+}
+function storeCookies(jar, url, setCookies) {
   for (const sc of setCookies) {
     const [pair, ...attrs] = sc.split(";");
     const eq = pair.indexOf("=");
@@ -104,7 +129,7 @@ function storeCookies(url, setCookies) {
     else jar.get(domain).set(name, value);
   }
 }
-function cookieHeader(url) {
+function cookieHeader(jar, url) {
   const out = [];
   for (const [domain, cookies] of jar) {
     if (url.hostname === domain || url.hostname.endsWith("." + domain)) {
@@ -121,16 +146,25 @@ function record(entry) {
   if (log.length > 300) log.pop();
 }
 
-app.use(express.static(path.join(__dirname, "public")));
+if (HOSTED) app.set("trust proxy", 1); // hosts like Render sit behind a load balancer
 
-app.get("/__log", (_req, res) => res.json(log));
+// Everything private (the viewer, the log, the proxy itself) is on this router:
+// mounted at "/" on your own computer, or at "/k/<key>" when hosted.
+const r = express.Router();
+r.use(express.static(path.join(__dirname, "public")));
+r.get("/__log", (_req, res) => res.json(log));
+// Lets the Enrus site check that its saved key is right.
+r.get("/__check", (_req, res) => {
+  res.set("access-control-allow-origin", "*");
+  res.json({ ok: true });
+});
 
 // Lets a page on another origin (like the Enrus site) check the proxy is
 // running and list the allowed sites. Nothing private in here.
 app.get("/__info", (_req, res) => {
   res.set("access-control-allow-origin", "*");
   res.set("access-control-allow-private-network", "true");
-  res.json({ ok: true, name: "proxy-browser", allowed: ALLOWED_HOSTS });
+  res.json({ ok: true, name: "proxy-browser", allowed: ALLOWED_HOSTS, hosted: HOSTED });
 });
 app.options("/__info", (_req, res) => {
   res.set("access-control-allow-origin", "*");
@@ -155,15 +189,15 @@ function targetFromQuery(query) {
 
 // Follow redirects by hand so every hop is checked again.
 // (redirect: "follow" would happily follow a redirect to a blocked address.)
-async function fetchChecked(target, { method, headers, body }) {
+async function fetchChecked(target, { method, headers, body, jar }) {
   let url = target;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const cookie = cookieHeader(url);
+    const cookie = cookieHeader(jar, url);
     const h = { ...headers };
     if (cookie) h.cookie = cookie;
     const res = await fetch(url, { method, headers: h, body, redirect: "manual" });
     const setCookies = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
-    if (setCookies.length) storeCookies(url, setCookies);
+    if (setCookies.length) storeCookies(jar, url, setCookies);
     const loc = res.headers.get("location");
     if (res.status >= 300 && res.status < 400 && loc) {
       const next = new URL(loc, url);
@@ -218,7 +252,7 @@ async function proxy(req, res) {
 
   let upstream, finalUrl;
   try {
-    ({ res: upstream, finalUrl } = await fetchChecked(target, { method: req.method, headers, body }));
+    ({ res: upstream, finalUrl } = await fetchChecked(target, { method: req.method, headers, body, jar: jarFor(HOSTED ? req.ip : "local") }));
   } catch (err) {
     const status = err.status || 502;
     record({ url: target.href, status, note: String(err.message || err) });
@@ -243,22 +277,33 @@ async function proxy(req, res) {
 
   if (type.includes("text/html")) {
     const html = await upstream.text();
-    return res.send(rewriteHtml(html, finalUrl));
+    return res.send(rewriteHtml(html, finalUrl, PREFIX));
   }
   if (type.includes("text/css")) {
     const css = await upstream.text();
-    return res.send(rewriteCss(css, finalUrl));
+    return res.send(rewriteCss(css, finalUrl, PREFIX));
   }
 
   const buf = Buffer.from(await upstream.arrayBuffer());
   res.send(buf);
 }
 
-app.get("/p", proxy);
+r.get("/p", proxy);
 // Forms that send data (logins, comments, search boxes that POST)
-app.post("/p", express.raw({ type: () => true, limit: "20mb" }), proxy);
-app.put("/p", express.raw({ type: () => true, limit: "20mb" }), proxy);
-app.delete("/p", express.raw({ type: () => true, limit: "20mb" }), proxy);
+r.post("/p", express.raw({ type: () => true, limit: "20mb" }), proxy);
+r.put("/p", express.raw({ type: () => true, limit: "20mb" }), proxy);
+r.delete("/p", express.raw({ type: () => true, limit: "20mb" }), proxy);
+
+if (HOSTED) {
+  app.use("/k/:key", (req, res, next) => {
+    if (keyOk(req.params.key)) return next();
+    res.set("access-control-allow-origin", "*");
+    res.status(401).send("Wrong key.");
+  }, r);
+  app.get("/", (_req, res) => res.type("text").send("proxy-browser is running. Open /k/<your key>/ to use it."));
+} else {
+  app.use("/", r);
+}
 
 // Safety net: a page asked for "/something" on the proxy itself (a URL built
 // by its own scripts that the shim missed). Work out which site it meant from
@@ -268,9 +313,9 @@ app.use((req, res, next) => {
   if (!ref) return next();
   let base;
   try {
-    const r = new URL(ref);
-    if (r.pathname !== "/p") return next();
-    const q = r.searchParams;
+    const rf = new URL(ref);
+    if (rf.pathname !== PREFIX + "/p") return next(); // also checks the key when hosted
+    const q = rf.searchParams;
     base = q.get("url") || q.get("__target");
     if (!base) return next();
   } catch {
@@ -282,10 +327,11 @@ app.use((req, res, next) => {
   } catch {
     return next();
   }
-  res.redirect(307, "/p?url=" + encodeURIComponent(real.href));
+  res.redirect(307, PREFIX + "/p?url=" + encodeURIComponent(real.href));
 });
 
 app.listen(PORT, HOST, () => {
-  console.log(`Proxy browser running at http://localhost:${PORT}`);
+  if (HOSTED) console.log(`Proxy browser running (hosted mode) on port ${PORT}. Use it at /k/<PROXY_KEY>/`);
+  else console.log(`Proxy browser running at http://localhost:${PORT}`);
   console.log(`Allowed hosts: ${ALLOWED_HOSTS.includes("*") ? "any public website" : ALLOWED_HOSTS.join(", ")}`);
 });
