@@ -1,6 +1,13 @@
 import { JSDOM } from "jsdom";
 
-const PROXY_PATH = "/p?url=";
+// Where proxied links point. "" on your own computer; "/k/<key>" on a hosted
+// proxy, so every link carries the access key. Set per page by rewriteHtml/rewriteCss.
+let PREFIX = "";
+let PROXY_PATH = "/p?url=";
+function usePrefix(prefix) {
+  PREFIX = prefix || "";
+  PROXY_PATH = PREFIX + "/p?url=";
+}
 
 export function toProxy(target, base) {
   try {
@@ -44,7 +51,8 @@ function rewriteSrcset(value, base) {
 }
 
 // Rewrite url(...) and @import "..." in CSS. Used for <style>, style="", and .css files.
-export function rewriteCss(css, base) {
+export function rewriteCss(css, base, prefix) {
+  if (prefix !== undefined) usePrefix(prefix);
   return css
     .replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (m, q, url) => {
       if (url.startsWith("data:") || url.startsWith("blob:") || url.startsWith("#")) return m;
@@ -61,9 +69,9 @@ export function rewriteCss(css, base) {
 // Runs first inside every proxied page: sends URLs that the page's own scripts
 // build (fetch, XHR, new images/scripts, window.open, history) through the proxy
 // too, resolving them against the REAL page address, not the proxy's.
-function shimScript(baseUrl) {
+function shimScript(baseUrl, proxyPath) {
   return `(function(){
-  var BASE=${JSON.stringify(baseUrl)},P='/p?url=';
+  var BASE=${JSON.stringify(baseUrl)},P=${JSON.stringify(proxyPath)};
   function rw(u){
     try{
       if(u==null)return u;
@@ -71,7 +79,7 @@ function shimScript(baseUrl) {
       if(!s||s.indexOf(P)===0||/^(data|blob|javascript|about|mailto|tel):/i.test(s))return u;
       var a=new URL(s,BASE);
       if(a.protocol!=='http:'&&a.protocol!=='https:')return u;
-      if(a.origin===location.origin&&a.pathname==='/p')return u;
+      if(a.origin===location.origin&&a.pathname.slice(-2)==='/p')return u;
       return P+encodeURIComponent(a.href);
     }catch(e){return u;}
   }
@@ -109,7 +117,8 @@ function shimScript(baseUrl) {
 })();`;
 }
 
-export function rewriteHtml(html, finalUrl) {
+export function rewriteHtml(html, finalUrl, prefix) {
+  usePrefix(prefix);
   const dom = new JSDOM(html, { url: finalUrl });
   const { document } = dom.window;
   // Resolve against <base href> if the page has one (it is removed further down).
@@ -142,7 +151,7 @@ export function rewriteHtml(html, finalUrl) {
     } catch {
       continue;
     }
-    form.setAttribute("action", "/p");
+    form.setAttribute("action", PREFIX + "/p");
     const hidden = document.createElement("input");
     hidden.type = "hidden";
     hidden.name = "__target";
@@ -166,7 +175,7 @@ export function rewriteHtml(html, finalUrl) {
 
   // The script shim must run before the page's own scripts.
   const shimEl = document.createElement("script");
-  shimEl.textContent = shimScript(baseUrl);
+  shimEl.textContent = shimScript(baseUrl, PROXY_PATH);
   let head = document.head;
   if (!head) {
     head = document.createElement("head");

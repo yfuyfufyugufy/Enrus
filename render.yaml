@@ -1,0 +1,17 @@
+# One-click hosting for proxy-browser on Render (render.com).
+# Render > New > Blueprint > pick this repo. It makes a random PROXY_KEY for you;
+# copy it from the service's Environment tab into the Enrus browser's setup screen.
+services:
+  - type: web
+    name: enrus-proxy
+    runtime: node
+    plan: free
+    rootDir: proxy-browser
+    buildCommand: npm install --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /__info
+    envVars:
+      - key: PROXY_KEY
+        generateValue: true
+      - key: NODE_VERSION
+        value: "22"

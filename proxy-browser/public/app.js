@@ -4,6 +4,9 @@ const status = document.getElementById("status");
 const logPanel = document.getElementById("logPanel");
 const logList = document.getElementById("logList");
 
+// "" on your own computer, "/k/<key>" on a hosted proxy (taken from this page's address)
+const PREFIX = (location.pathname.match(/^\/k\/[^/]+/) || [""])[0];
+
 const history_ = [];
 let cursor = -1;
 
@@ -34,7 +37,7 @@ function show(url, pushIt = true) {
     return;
   }
 
-  const proxied = "/p?url=" + encodeURIComponent(parsed.href);
+  const proxied = PREFIX + "/p?url=" + encodeURIComponent(parsed.href);
   view.src = proxied;
   addr.value = parsed.href;
   status.textContent = "Loading " + parsed.hostname + "…";
@@ -63,7 +66,7 @@ document.getElementById("reload").onclick = () => {
 function currentTarget() {
   try {
     const loc = view.contentWindow.location;
-    if (loc.pathname !== "/p") return null;
+    if (loc.pathname !== PREFIX + "/p") return null;
     const q = new URLSearchParams(loc.search);
     if (q.get("url")) return q.get("url");
     if (q.get("__target")) {
@@ -101,7 +104,7 @@ const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
 
 async function loadLog() {
   if (logPanel.classList.contains("hidden")) return;
-  const rows = await fetch("/__log")
+  const rows = await fetch(PREFIX + "/__log")
     .then((r) => r.json())
     .catch(() => []);
   logList.innerHTML = "";

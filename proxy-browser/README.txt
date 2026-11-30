@@ -17,6 +17,7 @@ CONTENTS
   8. Security notes
   9. Changes from the original guide
  10. "All sites" mode (current default)
+ 11. Hosting it (no install on any computer)
 
 =====================================================================
 0. WHAT THIS IS / WHAT IT DELIBERATELY IS NOT
@@ -265,3 +266,36 @@ proxied pages are served from the same origin as the viewer. That means
 a proxied page's scripts can reach the viewer page. That is fine for a
 local debugging tool on allowlisted sites, but it is one more reason to
 keep the allowlist narrow.
+
+=====================================================================
+11. HOSTING IT (NO INSTALL ON ANY COMPUTER)
+=====================================================================
+
+Run the same server on a host instead of your own computer, and the
+Enrus browser works anywhere with nothing installed.
+
+Hosted mode turns on when PROXY_KEY is set (16+ characters; only
+letters, digits, - and _ are used). Then:
+  - it listens publicly (0.0.0.0) instead of 127.0.0.1
+  - everything lives under /k/<PROXY_KEY>/ — no key, no proxy
+    (the viewer is at https://YOUR-HOST/k/<PROXY_KEY>/)
+  - each visitor (by IP) gets their own cookie jar
+  - the private-network guard still applies (no 169.254.x metadata,
+    no private ranges), checked on every redirect too
+
+Render (free tier):
+  1. render.com > New > Blueprint > pick this repo (render.yaml is at
+     the repo root). It creates "enrus-proxy" with a random PROXY_KEY.
+  2. Copy the service address (https://enrus-proxy-xxxx.onrender.com)
+     and PROXY_KEY (service > Environment).
+  3. Enrus browser > status pill > "Or use a hosted proxy" > paste both.
+  Free services sleep when idle; the first page after a while can take
+  up to a minute while it wakes up.
+
+Things to know:
+  - Anyone with the key can use it, and it costs the host's bandwidth.
+    Don't post the key. Change PROXY_KEY to lock everyone out.
+  - Whoever runs the host can see the traffic. That's you here, but
+    the host company can too. Don't log into anything important.
+  - Hosts have rules about running proxies; heavy use can get the
+    service suspended.
