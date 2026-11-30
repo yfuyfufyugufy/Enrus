@@ -1,0 +1,212 @@
+=====================================================================
+PROXY BROWSER — SETUP AND FULL SOURCE
+A local, honest fetch-and-rewrite proxy. No service worker, no
+disguise layer. For debugging, regional rendering checks, and
+request inspection on your own machine.
+=====================================================================
+
+CONTENTS
+  0. What this is / what it deliberately is not
+  1. Requirements
+  2. Folder layout
+  3. The files
+  4. Run it
+  5. Add hosts to the allowlist
+  6. Known limits
+  7. Troubleshooting
+  8. Security notes
+  9. Changes from the original guide
+
+=====================================================================
+0. WHAT THIS IS / WHAT IT DELIBERATELY IS NOT
+=====================================================================
+
+This is a server-side proxy: your local Node process fetches the
+target page, rewrites its URLs so links stay inside the proxy, and
+serves that to an iframe in the browser UI. A request log shows every
+fetch it made.
+
+It does NOT include:
+  - a service worker that hijacks navigation
+  - tab title / favicon disguise
+  - a decoy tab, exit key, or auto-cover behaviour
+  - an encrypted transport channel
+  - a hidden second endpoint
+  - User-Agent spoofing
+
+Every proxied page carries a visible banner saying what it is, and
+the User-Agent identifies the tool honestly. Those are the point:
+the traffic tells the truth about itself.
+
+=====================================================================
+1. REQUIREMENTS
+=====================================================================
+
+  - Node.js 20 or newer (needs built-in fetch)  (check: node --version)
+  - npm
+  - A terminal
+  - Hearty appetite for pages that build URLs in JavaScript, which
+    will break (see section 6)
+
+=====================================================================
+=====================================================================
+2. FOLDER LAYOUT
+=====================================================================
+
+  proxy-browser/
+    package.json
+    server.js
+    rewriter.js
+    public/
+      index.html
+      app.js
+      style.css
+    README.txt
+
+=====================================================================
+3. THE FILES
+=====================================================================
+
+All files are already in this folder. Edit ALLOWED_HOSTS in server.js
+to choose which sites it may fetch.
+
+=====================================================================
+4. RUN IT
+=====================================================================
+
+  cd proxy-browser
+  npm install
+  npm start
+
+Then open http://localhost:3000 in your browser.
+
+The address bar starts on developer.mozilla.org because that host is
+already in the allowlist. You can type addresses with or without
+https://. Click "Log" to watch requests come in.
+
+=====================================================================
+5. ADD HOSTS TO THE ALLOWLIST
+=====================================================================
+
+Open server.js and edit:
+
+  const ALLOWED_HOSTS = [
+    "example.com",
+    "wikipedia.org",
+    "developer.mozilla.org",
+    "news.ycombinator.com",
+  ];
+
+Add bare domains, no scheme and no www:
+
+  "github.com",        matches github.com and gist.github.com
+  "news.bbc.co.uk",    matches that host and its subdomains
+
+Subdomains are matched automatically, so "github.com" covers
+"api.github.com" too. Restart the server after editing.
+
+Leave BLOCKED_HOSTS and the raw-IP check alone. They are what stops
+  /p?url=http://169.254.169.254/latest/meta-data/
+from reading cloud instance credentials.
+
+=====================================================================
+6. KNOWN LIMITS
+=====================================================================
+
+JAVASCRIPT-BUILT URLS WILL BREAK.
+Pages that construct URLs at runtime with fetch, XMLHttpRequest, or
+window.location produce URLs the rewriter never sees. Those requests
+escape to the real origin or fail. Fixing this properly means
+injecting a script into the proxied page to intercept those calls —
+that is a different project and deliberately not included here.
+
+Search boxes and other GET forms DO work: the rewriter sends the
+target in a hidden field and the server folds the form fields back
+into the real URL.
+
+Other limits:
+  - POST forms (logins, comments) are not proxied.
+  - No cookie jar. Sessions usually will not survive past the first
+    request, so login flows break.
+  - Sites that block non-browser User-Agents will block you. This
+    tool identifies itself honestly instead of pretending otherwise.
+  - WebSockets are not proxied.
+  - Source maps, service workers, and web workers inside proxied
+    pages will misbehave or fail.
+
+=====================================================================
+7. TROUBLESHOOTING
+=====================================================================
+
+"SyntaxError: Cannot use import statement outside a module"
+  -> package.json is missing "type": "module".
+
+"Host not on the allowlist"
+  -> Add the domain to ALLOWED_HOSTS in server.js and restart.
+
+Blank white frame
+  -> Open the Log panel. A 403 means the host is not allowed. A 502
+     means the upstream fetch failed. A 200 with a blank page usually
+     means the site needs JavaScript to render.
+
+Links inside the frame do nothing
+  -> Some pages write URLs via JavaScript. See section 6.
+
+Port 3000 already in use
+  -> PORT=4000 npm start
+
+npm install fails behind a proxy or firewall
+  -> Check your npm registry config: npm config get registry
+
+=====================================================================
+8. SECURITY NOTES
+=====================================================================
+
+This server fetches URLs on request. That is exactly the shape of an
+SSRF vulnerability if it is exposed.
+
+  - Run it on localhost only. Do not bind it to a public interface.
+  - Do not deploy it to a VPS with the allowlist widened to "*".
+  - Keep the allowlist narrow.
+  - Keep BLOCKED_HOSTS and the raw-IP rejection.
+  - If you ever need it reachable remotely, put authentication in
+    front of it first — there is none in this code.
+
+The tool is meant to run on your machine, for your own debugging, and
+to say plainly what it is while doing it.
+=====================================================================
+=====================================================================
+9. CHANGES FROM THE ORIGINAL GUIDE
+=====================================================================
+
+  - The server listens on 127.0.0.1 only (the guide's app.listen(PORT)
+    listened on every network interface, against its own section 8).
+  - Redirects are followed by hand and every hop is checked against
+    the allowlist and BLOCKED_HOSTS. With redirect: "follow", an
+    allowed site could redirect the proxy to 169.254.169.254 or
+    localhost and skip the checks.
+  - Raw IPv6 addresses are rejected too, not only raw IPv4.
+  - External .css files are rewritten (url(...) and @import), not
+    passed through, so their images and fonts stay in the proxy.
+  - mailto:, javascript:, tel: and other non-web links are left alone.
+  - <base href> is honoured when resolving links, then removed.
+  - GET forms (search boxes) work.
+  - The address bar follows links you click inside the frame, and
+    Back works for them.
+  - The starting URL and placeholder were markdown links
+    ("[developer.mozilla.org](https://...)"), which are not valid
+    URLs. Fixed to https://developer.mozilla.org.
+  - Log entries are HTML-escaped properly.
+  - GET /__info returns { ok, name, allowed } with CORS open, so another
+    page (the Enrus site's browser) can check the proxy is running and
+    list the allowed sites. It exposes nothing beyond the allowlist.
+  - Each proxied page posts its own URL to the parent frame
+    ({ type: "proxy-browser:location", url, title }) so an embedding app
+    can keep its address bar in sync. It is read-only: it does not
+    intercept fetch/XHR or change the page.
+
+Note: the viewer iframe uses allow-scripts + allow-same-origin, and the
+proxied pages are served from the same origin as the viewer. That means
+a proxied page's scripts can reach the viewer page. That is fine for a
+local debugging tool on allowlisted sites, but it is one more reason to
+keep the allowlist narrow.
