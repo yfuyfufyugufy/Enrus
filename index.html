@@ -1196,6 +1196,29 @@
   }
   .pb-btn:hover { filter: brightness(1.1); }
   .pb-msg { font-size: 12px; color: var(--text-faint); }
+  #pbResults { padding-top: 28px; }
+  .pb-res-head { font-size: 13px; color: var(--text-dim); margin: 0 0 16px; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .pb-res-via { font-size: 11px; color: var(--text-faint); background: var(--surface-3); padding: 2px 8px; border-radius: 999px; }
+  .pb-res-note { font-size: 12px; color: var(--text-faint); line-height: 1.6; }
+  .pb-res {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 14px;
+    padding: 12px 14px;
+    margin: 0 0 4px -14px;
+    cursor: pointer;
+    font-family: var(--font-body);
+    color: var(--text);
+    transition: background 0.15s ease, border-color 0.15s ease;
+  }
+  .pb-res:hover { background: var(--surface); border-color: var(--border); }
+  .pb-res-host { font-size: 12px; color: var(--text-faint); margin-bottom: 3px; }
+  .pb-res-title { font-size: 17px; font-weight: 600; color: #7fb7ff; line-height: 1.35; }
+  .pb-res:hover .pb-res-title { text-decoration: underline; }
+  .pb-res-snip { font-size: 13px; color: var(--text-dim); line-height: 1.55; margin-top: 4px; }
   .pb-alt { margin: 4px 0 6px 36px; font-size: 12.5px; color: var(--text-dim); }
   .pb-alt summary { cursor: pointer; color: var(--text-faint); }
   .pb-alt summary:hover { color: var(--text); }
@@ -2198,6 +2221,10 @@
       </div>
     </div>
 
+    <div class="pb-view" id="pbResults">
+      <div class="pb-inner" id="pbResultsInner"></div>
+    </div>
+
     <div class="pb-view" id="pbVerify">
       <div class="pb-inner" style="text-align:center;">
         <h2>One sec…</h2>
@@ -2271,6 +2298,8 @@
     const pbMsg = document.getElementById('pbMsg');
     const pbNote = document.getElementById('pbNote');
     const pbVerify = document.getElementById('pbVerify');
+    const pbResults = document.getElementById('pbResults');
+    const pbResultsInner = document.getElementById('pbResultsInner');
 
     const PB_PORT_KEY = 'enrus_proxy_port';
     let pbPortNum = 3000;
@@ -2392,12 +2421,15 @@
     // What the browser opens: an address, or a search. DuckDuckGo's no-JS page
     // when the proxy allows every site; Wikipedia if it's locked to a list.
     function allowsEverything() { return !proxyInfo || (proxyInfo.allowed || []).indexOf('*') !== -1; }
+    // Addresses open through the proxy; anything else is a search, shown as
+    // Enrus's own results list ("search:<words>" in the history).
     function browserTarget(str) {
       const s = str.trim();
+      if (/^search:/.test(s)) return s;
       if (looksLikeUrl(s)) return /^https?:\/\//i.test(s) ? s : 'https://' + s;
-      if (allowsEverything()) return 'https://html.duckduckgo.com/html/?q=' + encodeURIComponent(s);
-      return 'https://en.wikipedia.org/w/index.php?search=' + encodeURIComponent(s);
+      return 'search:' + s;
     }
+    function displayOf(entry) { return /^search:/.test(entry) ? entry.slice(7) : entry; }
 
     function pbHintText() {
       if (pbMode === 'shared') return 'Pages load through the Enrus proxy.';
@@ -2411,6 +2443,7 @@
       pbStart.classList.toggle('show', which === 'start');
       pbSetup.classList.toggle('show', which === 'setup');
       pbVerify.classList.toggle('show', which === 'verify');
+      pbResults.classList.toggle('show', which === 'results');
       browserFrame.style.display = which === 'frame' ? '' : 'none';
     }
 
@@ -2508,10 +2541,72 @@
         pbMsg.textContent = '';
         return;
       }
+      if (/^search:/.test(url)) { runSearch(url.slice(7)); return; }
       showView('frame');
       expectingLoad = true;
       browserHint.textContent = 'Loading ' + url + (pbHosted ? ' through your hosted proxy…' : ' through your local proxy…');
       browserFrame.src = pbOrigin() + pbPrefix() + '/p?url=' + encodeURIComponent(url);
+    }
+
+    let searchToken = 0;
+    async function runSearch(q) {
+      const my = ++searchToken;
+      showView('results');
+      pbResultsInner.innerHTML = '';
+      const head = document.createElement('div');
+      head.className = 'pb-res-head';
+      head.textContent = 'Searching for “' + q + '”…';
+      pbResultsInner.appendChild(head);
+      browserHint.textContent = 'Searching…';
+      let data;
+      try {
+        const res = await fetch(pbOrigin() + pbPrefix() + '/__search?q=' + encodeURIComponent(q), { cache: 'no-store' });
+        data = await res.json();
+      } catch (e) {
+        data = { ok: false, error: 'Couldn\'t reach the proxy to search.' };
+      }
+      if (my !== searchToken) return;
+      browserHint.textContent = pbHintText();
+      pbResultsInner.innerHTML = '';
+      const h = document.createElement('div');
+      h.className = 'pb-res-head';
+      if (!data.ok) {
+        h.textContent = 'Search didn\'t work: ' + (data.error || 'unknown problem');
+        pbResultsInner.appendChild(h);
+        if (data.tried) {
+          const t = document.createElement('div');
+          t.className = 'pb-res-note';
+          t.textContent = data.tried.join(' · ');
+          pbResultsInner.appendChild(t);
+        }
+        return;
+      }
+      h.textContent = 'Results for “' + data.query + '”';
+      const via = document.createElement('span');
+      via.className = 'pb-res-via';
+      via.textContent = 'from ' + data.engine;
+      h.appendChild(via);
+      pbResultsInner.appendChild(h);
+      data.results.forEach((r) => {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'pb-res';
+        const host = document.createElement('div');
+        host.className = 'pb-res-host';
+        try { host.textContent = new URL(r.url).hostname.replace(/^www\./, ''); } catch (e) { host.textContent = r.url; }
+        const title = document.createElement('div');
+        title.className = 'pb-res-title';
+        title.textContent = r.title;
+        const snip = document.createElement('div');
+        snip.className = 'pb-res-snip';
+        snip.textContent = r.snippet || '';
+        item.appendChild(host);
+        item.appendChild(title);
+        if (r.snippet) item.appendChild(snip);
+        item.addEventListener('click', () => navigateTo(r.url, true));   // opens through the proxy
+        pbResultsInner.appendChild(item);
+      });
+      pbResults.scrollTop = 0;
     }
 
     function updateNavButtons() {
@@ -2529,7 +2624,7 @@
 
     function navigateTo(raw, push = true) {
       const url = browserTarget(raw);
-      browserAddressInput.value = url;
+      browserAddressInput.value = displayOf(url);
       if (push) pushHistory(url);
       loadIntoFrame(url);
     }
@@ -2564,7 +2659,7 @@
     browserBack.addEventListener('click', () => {
       if (tabIndex > 0) {
         tabIndex--;
-        browserAddressInput.value = tabHistory[tabIndex];
+        browserAddressInput.value = displayOf(tabHistory[tabIndex]);
         loadIntoFrame(tabHistory[tabIndex]);
         updateNavButtons();
       }
@@ -2573,7 +2668,7 @@
     browserForward.addEventListener('click', () => {
       if (tabIndex < tabHistory.length - 1) {
         tabIndex++;
-        browserAddressInput.value = tabHistory[tabIndex];
+        browserAddressInput.value = displayOf(tabHistory[tabIndex]);
         loadIntoFrame(tabHistory[tabIndex]);
         updateNavButtons();
       }
@@ -2689,6 +2784,7 @@
     // the address bar and Back/Forward.
     window.addEventListener('message', (e) => {
       if (e.origin !== pbOrigin() && e.origin !== pbOrigin().replace('localhost', '127.0.0.1')) return;
+      if (e.source !== browserFrame.contentWindow) return;
       if (!e.data || e.data.type !== 'proxy-browser:location' || typeof e.data.url !== 'string') return;
       browserAddressInput.value = e.data.url;
       if (expectingLoad) {
