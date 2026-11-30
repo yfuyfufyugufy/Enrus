@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Proxy Browser</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <button id="back" title="Back">←</button>
+      <button id="reload" title="Reload">⟳</button>
+      <input id="addr" type="text" placeholder="https://developer.mozilla.org" spellcheck="false" />
+      <button id="go">Go</button>
+      <button id="logToggle" title="Request log">Log</button>
+    </header>
+    <div class="status" id="status">Enter an allowlisted URL.</div>
+    <main class="stage">
+      <iframe id="view" referrerpolicy="no-referrer" sandbox="allow-scripts allow-forms allow-same-origin"></iframe>
+      <aside id="logPanel" class="log hidden">
+        <div class="log-head">
+          <span>Requests</span>
+          <button id="logClose">×</button>
+        </div>
+        <ul id="logList"></ul>
+      </aside>
+    </main>
+    <script src="./app.js"></script>
+  </body>
+</html>
