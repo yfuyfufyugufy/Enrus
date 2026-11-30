@@ -18,6 +18,7 @@ CONTENTS
   9. Changes from the original guide
  10. "All sites" mode (current default)
  11. Hosting it (no install on any computer)
+ 12. Letting your site's visitors use it (Turnstile passes)
 
 =====================================================================
 0. WHAT THIS IS / WHAT IT DELIBERATELY IS NOT
@@ -299,3 +300,28 @@ Things to know:
     the host company can too. Don't log into anything important.
   - Hosts have rules about running proxies; heavy use can get the
     service suspended.
+
+=====================================================================
+12. LETTING YOUR SITE'S VISITORS USE IT (TURNSTILE PASSES)
+=====================================================================
+
+So people on the Enrus site can use the hosted proxy without a key,
+while nobody can just take the proxy address and use it elsewhere:
+
+  1. The Enrus page runs a Cloudflare Turnstile check (usually silent).
+  2. It sends the Turnstile token to POST /__pass. The proxy only
+     answers pages from SITE_ORIGINS, checks the token with Cloudflare
+     (and that it came from your site's hostname), and returns a pass.
+  3. The pass is used in place of the key (/k/<pass>/...). It's signed
+     with a secret made from PROXY_KEY and expires after PASS_HOURS.
+
+Settings (Render > Environment):
+  TURNSTILE_SECRET  the widget's secret key (required for passes)
+  SITE_ORIGINS      sites allowed to ask for passes
+                    (default https://yfuyfufyugufy.github.io)
+  PASS_HOURS        how long a pass lasts (default 6)
+  RATE_PER_MIN      requests per visitor per minute (default 600;
+                    your own PROXY_KEY isn't limited)
+
+The Turnstile site key (public) is in index.html (PB_SHARED).
+Changing PROXY_KEY cancels every pass at once.

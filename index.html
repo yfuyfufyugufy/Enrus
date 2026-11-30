@@ -2198,12 +2198,25 @@
       </div>
     </div>
 
+    <div class="pb-view" id="pbVerify">
+      <div class="pb-inner" style="text-align:center;">
+        <h2>One sec…</h2>
+        <p>Checking you're a real person, so bots can't use the Enrus proxy. This usually happens by itself.</p>
+        <div id="pbTurnstile" style="display:flex;justify-content:center;min-height:70px;"></div>
+      </div>
+    </div>
+
     <div class="pb-view" id="pbSetup">
       <div class="pb-inner">
-        <h2 id="pbSetupTitle">Start the proxy</h2>
-        <p id="pbSetupIntro">This browser loads pages through <b>proxy-browser</b>, a small program that runs on your computer. It isn't running right now. Install it once (no Terminal needed) and it'll start by itself from then on.</p>
+        <h2 id="pbSetupTitle">Connect the browser</h2>
+        <p id="pbSetupIntro">The browser loads pages through a proxy. Pick how to connect: the Enrus proxy needs nothing installed, or run your own on this Mac for full privacy.</p>
+        <div class="pb-card" style="margin-bottom:14px;">
+          <div class="pb-step" style="margin-bottom:6px;"><span class="pb-step-n">★</span><div><b>Enrus proxy</b> — the easy one. Nothing to install: a quick "are you human" check and you're in.
+            <div class="pb-msg bad" id="pbSharedMsg" style="margin-top:6px;"></div></div></div>
+          <div class="pb-row" style="margin-top:4px;"><button class="pb-btn" id="pbUseShared" type="button">Use the Enrus proxy</button></div>
+        </div>
         <div class="pb-card">
-          <div class="pb-step"><span class="pb-step-n">1</span><div><b>Download the installer</b> (Mac).
+          <div class="pb-step"><span class="pb-step-n">1</span><div><b>Or run it on this Mac</b> — the most private. <b>Download the installer</b>.
             <div class="pb-row" style="margin-top:8px;"><a class="pb-btn" id="pbDownload" href="https://yfuyfufyugufy.github.io/Enrus/proxy-browser/Enrus-Proxy-Mac.zip" download style="text-decoration:none;">⬇ Download installer</a></div></div></div>
           <div class="pb-step"><span class="pb-step-n">2</span><div>Open the download and double-click <b>Enrus Proxy</b>, then press <b>Install</b>. It gets everything it needs (even Node.js) and starts by itself every time you log in. No Terminal needed.</div></div>
           <div class="pb-step"><span class="pb-step-n">3</span><div>If your Mac says it <b>can't be opened</b>: go to <b>System Settings → Privacy &amp; Security</b>, scroll down and click <b>Open Anyway</b> next to Enrus Proxy. (It's not signed by Apple, so macOS asks the first time.)</div></div>
@@ -2257,16 +2270,101 @@
     const pbPort = document.getElementById('pbPort');
     const pbMsg = document.getElementById('pbMsg');
     const pbNote = document.getElementById('pbNote');
+    const pbVerify = document.getElementById('pbVerify');
 
     const PB_PORT_KEY = 'enrus_proxy_port';
     let pbPortNum = 3000;
     try { pbPortNum = Number(localStorage.getItem(PB_PORT_KEY)) || 3000; } catch (e) {}
-    // Hosted proxy (optional): { url, key } — saved only in this browser.
+    // Which proxy this browser uses:
+    //   'shared' (default) — Enrus's own hosted proxy; a quick Cloudflare Turnstile
+    //                        human check gets a pass, no typing.
+    //   'custom'           — a hosted proxy + key you pasted in yourself.
+    //   'local'            — the proxy on this computer (Mac app / npm start).
+    const PB_SHARED = { url: 'https://enrus-proxy.onrender.com', siteKey: '0x4AAAAAAGZS8BKLLW2u-dsg' };
+    const PB_MODE_KEY = 'enrus_proxy_mode';
     const PB_HOSTED_KEY = 'enrus_proxy_hosted';
+    const PB_PASS_KEY = 'enrus_proxy_pass';
+    let pbCustom = null;
+    try { pbCustom = JSON.parse(localStorage.getItem(PB_HOSTED_KEY)) || null; } catch (e) {}
+    let pbMode = 'shared';
+    try { pbMode = localStorage.getItem(PB_MODE_KEY) || (pbCustom ? 'custom' : 'shared'); } catch (e) {}
+    let pbPass = null; // { pass, expires }
+    try { pbPass = JSON.parse(localStorage.getItem(PB_PASS_KEY)) || null; } catch (e) {}
+    function setMode(m) {
+      pbMode = m;
+      try { localStorage.setItem(PB_MODE_KEY, m); } catch (e) {}
+    }
+    // "hosted" = shared or custom (anything not on this computer)
     let pbHosted = null;
-    try { pbHosted = JSON.parse(localStorage.getItem(PB_HOSTED_KEY)) || null; } catch (e) {}
+    function refreshHosted() {
+      if (pbMode === 'custom' && pbCustom) pbHosted = pbCustom;
+      else if (pbMode === 'shared') pbHosted = { url: PB_SHARED.url, key: (pbPass && pbPass.pass) || '' };
+      else pbHosted = null;
+    }
+    refreshHosted();
     const pbOrigin = () => pbHosted ? new URL(pbHosted.url).origin : 'http://localhost:' + pbPortNum;
     const pbPrefix = () => pbHosted ? '/k/' + pbHosted.key : '';
+
+    // ---------- shared mode: Turnstile human check -> pass ----------
+    function passValid() { return pbPass && pbPass.pass && pbPass.expires - 5 * 60 * 1000 > Date.now(); }
+    let turnstileLoading = null;
+    function loadTurnstile() {
+      if (window.turnstile) return Promise.resolve();
+      if (turnstileLoading) return turnstileLoading;
+      turnstileLoading = new Promise((resolve, reject) => {
+        const sc = document.createElement('script');
+        sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+        sc.async = true;
+        sc.onload = () => resolve();
+        sc.onerror = () => { turnstileLoading = null; reject(new Error('turnstile blocked')); };
+        document.head.appendChild(sc);
+      });
+      return turnstileLoading;
+    }
+    function humanCheck() {
+      // shows the check (usually it passes by itself without clicking)
+      return new Promise((resolve, reject) => {
+        loadTurnstile().then(() => {
+          const box = document.getElementById('pbTurnstile');
+          box.innerHTML = '';
+          showView('verify');
+          window.turnstile.render(box, {
+            sitekey: PB_SHARED.siteKey,
+            theme: 'dark',
+            callback: (token) => resolve(token),
+            'error-callback': () => reject(new Error('check failed')),
+            'expired-callback': () => reject(new Error('check expired'))
+          });
+        }, reject);
+      });
+    }
+    async function getPass() {
+      if (passValid()) return true;
+      setPill('wait', 'checking you\'re human…');
+      let token;
+      try { token = await humanCheck(); } catch (e) { pbCheckError = 'human'; return false; }
+      setPill('wait', 'waking up…');
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 70000);
+      try {
+        const res = await fetch(PB_SHARED.url + '/__pass', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: token }), signal: ctrl.signal
+        });
+        const data = await res.json();
+        if (!data.ok) { pbCheckError = 'pass'; pbPassError = data.error || ''; return false; }
+        pbPass = { pass: data.pass, expires: data.expires };
+        try { localStorage.setItem(PB_PASS_KEY, JSON.stringify(pbPass)); } catch (e) {}
+        refreshHosted();
+        return true;
+      } catch (e) {
+        pbCheckError = 'reach';
+        return false;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    let pbPassError = '';
 
     let tabHistory = [];
     let tabIndex = -1;
@@ -2302,15 +2400,17 @@
     }
 
     function pbHintText() {
+      if (pbMode === 'shared') return 'Pages load through the Enrus proxy.';
       return pbHosted ? 'Pages load through your hosted proxy.' : 'Pages load through the proxy on your computer.';
     }
     function showView(which) {
       if (which === 'setup') {
-        document.getElementById('pbSetupTitle').textContent = proxyUp ? 'Proxy settings' : 'Start the proxy';
+        document.getElementById('pbSetupTitle').textContent = proxyUp ? 'Proxy settings' : 'Connect the browser';
         document.getElementById('pbSetupIntro').style.display = proxyUp ? 'none' : '';
       }
       pbStart.classList.toggle('show', which === 'start');
       pbSetup.classList.toggle('show', which === 'setup');
+      pbVerify.classList.toggle('show', which === 'verify');
       browserFrame.style.display = which === 'frame' ? '' : 'none';
     }
 
@@ -2320,8 +2420,15 @@
     }
 
     let pbCheckError = '';
-    async function checkProxy() {
+    async function checkProxy(retried) {
       pbCheckError = '';
+      if (pbMode === 'shared' && !passValid()) {
+        if (!(await getPass())) {
+          proxyUp = false;
+          setPill('off', 'not connected');
+          return false;
+        }
+      }
       setPill('wait', pbHosted ? 'waking up…' : 'checking…');
       const ctrl = new AbortController();
       // free hosts sleep when idle and can take ~1 minute to wake up
@@ -2332,16 +2439,26 @@
         if (!info || !info.ok) throw new Error('not the proxy');
         if (pbHosted) {
           const chk = await fetch(pbOrigin() + pbPrefix() + '/__check', { cache: 'no-store', signal: ctrl.signal });
-          if (!chk.ok) { pbCheckError = 'key'; throw new Error('wrong key'); }
+          if (!chk.ok) {
+            if (pbMode === 'shared' && !retried) {
+              // pass expired or the server's key changed: get a fresh one
+              pbPass = null;
+              try { localStorage.removeItem(PB_PASS_KEY); } catch (e) {}
+              clearTimeout(timer);
+              return checkProxy(true);
+            }
+            pbCheckError = 'key';
+            throw new Error('wrong key');
+          }
         }
         proxyUp = true;
         proxyInfo = info;
-        setPill('on', pbHosted ? 'hosted proxy' : 'proxy :' + pbPortNum);
+        setPill('on', pbMode === 'shared' ? 'Enrus proxy' : pbHosted ? 'your hosted proxy' : 'proxy :' + pbPortNum);
         renderSites();
       } catch (e) {
         proxyUp = false;
         if (!pbCheckError) pbCheckError = 'reach';
-        setPill('off', pbHosted ? 'hosted: off' : 'proxy off');
+        setPill('off', pbMode === 'local' ? 'proxy off' : 'not connected');
       } finally {
         clearTimeout(timer);
       }
@@ -2375,10 +2492,17 @@
       });
     }
 
+    function sharedProblemText() {
+      if (pbCheckError === 'human') return 'The "are you human" check didn\'t finish (an ad blocker or network might be blocking Cloudflare).';
+      if (pbCheckError === 'pass') return 'The Enrus proxy said no' + (pbPassError ? ' (' + pbPassError + ')' : '') + '.';
+      return 'Couldn\'t reach the Enrus proxy. It may be waking up, or it may be blocked on this network.';
+    }
     async function loadIntoFrame(url) {
       if (!proxyUp && !(await checkProxy())) {
         pendingUrl = url;
+        if (pbMode === 'shared') { pbMsg.className = 'pb-msg bad'; pbMsg.textContent = ''; }
         showView('setup');
+        if (pbMode === 'shared') document.getElementById('pbSharedMsg').textContent = sharedProblemText();
         pbPort.value = pbPortNum;
         pbMsg.className = 'pb-msg';
         pbMsg.textContent = '';
@@ -2415,7 +2539,10 @@
       browserFrame.removeAttribute('src');
       browserHint.textContent = pbHintText();
       if (await checkProxy()) showView('start');
-      else { pendingUrl = null; showView('setup'); pbPort.value = pbPortNum; }
+      else {
+        pendingUrl = null; showView('setup'); pbPort.value = pbPortNum;
+        if (pbMode === 'shared') document.getElementById('pbSharedMsg').textContent = sharedProblemText();
+      }
     }
 
     // Open the browser. With an address/search it goes there; without, the start page.
@@ -2463,10 +2590,10 @@
     const pbHostKey = document.getElementById('pbHostKey');
     const pbHostMsg = document.getElementById('pbHostMsg');
     function fillHostedFields() {
-      pbHostUrl.value = pbHosted ? pbHosted.url : '';
-      pbHostKey.value = pbHosted ? pbHosted.key : '';
+      pbHostUrl.value = pbCustom ? pbCustom.url : '';
+      pbHostKey.value = pbCustom ? pbCustom.key : '';
       pbHostMsg.className = 'pb-msg';
-      pbHostMsg.textContent = pbHosted ? 'Using the hosted proxy.' : 'Using this computer.';
+      pbHostMsg.textContent = pbMode === 'custom' ? 'Using your hosted proxy.' : pbMode === 'local' ? 'Using this computer.' : 'Using the Enrus proxy.';
     }
     fillHostedFields();
     document.getElementById('pbUseHosted').addEventListener('click', async () => {
@@ -2479,8 +2606,10 @@
         pbHostMsg.textContent = 'Paste the proxy address and its key (16+ characters).';
         return;
       }
-      pbHosted = { url: url, key: key };
-      try { localStorage.setItem(PB_HOSTED_KEY, JSON.stringify(pbHosted)); } catch (e) {}
+      pbCustom = { url: url, key: key };
+      try { localStorage.setItem(PB_HOSTED_KEY, JSON.stringify(pbCustom)); } catch (e) {}
+      setMode('custom');
+      refreshHosted();
       proxyUp = false;
       pbHostMsg.className = 'pb-msg';
       pbHostMsg.textContent = 'Connecting… (can take up to a minute if the host was asleep)';
@@ -2493,9 +2622,24 @@
         pbHostMsg.textContent = pbCheckError === 'key' ? 'The proxy answered, but that key is wrong.' : 'Couldn\'t reach that address. Is it right, and is the service running?';
       }
     });
+    document.getElementById('pbUseShared').addEventListener('click', async () => {
+      setMode('shared');
+      refreshHosted();
+      proxyUp = false;
+      fillHostedFields();
+      document.getElementById('pbSharedMsg').textContent = 'Connecting…';
+      if (await checkProxy()) {
+        document.getElementById('pbSharedMsg').textContent = '';
+        browserHint.textContent = pbHintText();
+        if (pendingUrl) { const u = pendingUrl; pendingUrl = null; loadIntoFrame(u); } else showView('start');
+      } else {
+        showView('setup');
+        document.getElementById('pbSharedMsg').textContent = sharedProblemText();
+      }
+    });
     document.getElementById('pbUseLocal').addEventListener('click', async () => {
-      pbHosted = null;
-      try { localStorage.removeItem(PB_HOSTED_KEY); } catch (e) {}
+      setMode('local');
+      refreshHosted();
       proxyUp = false;
       fillHostedFields();
       if (await checkProxy()) showStart();
