@@ -1,0 +1,9 @@
+#!/bin/bash
+# "Enrus Proxy" app: installs (or updates) the Enrus proxy and sets it to start at login.
+# All the work is done by install-mac.sh in this app's Resources folder.
+RES="$(cd "$(dirname "$0")/../Resources" && pwd)"
+mkdir -p "$HOME/enrus-proxy"
+osascript -e 'display dialog "This sets up the Enrus browser proxy on your Mac. It downloads what it needs (Node.js too, if you don'"'"'t have it), then starts by itself every time you log in.
+
+It runs only on this Mac and nobody else can use it." with title "Enrus Proxy" buttons {"Cancel", "Install"} default button "Install" with icon note' >/dev/null 2>&1 || exit 0
+GUI=1 /bin/bash "$RES/install-mac.sh" > "$HOME/enrus-proxy/install.log" 2>&1

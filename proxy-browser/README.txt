@@ -75,7 +75,14 @@ to choose which sites it may fetch.
 4. RUN IT
 =====================================================================
 
-EASIEST (Mac): install once, starts by itself at every login
+EASIEST (Mac, no Terminal): download Enrus-Proxy-Mac.zip (the Download
+  installer button in the Enrus browser), open it, double-click
+  "Enrus Proxy", press Install. It downloads Node.js too if you don't have
+  it (checksum-verified), and the proxy then starts at every login.
+  First time only, if macOS blocks it: System Settings > Privacy &
+  Security > Open Anyway. See mac-app/BUILD.txt to rebuild the app.
+
+ALSO EASY (Mac, Terminal): install once, starts by itself at every login
   Paste into Terminal:
     curl -fsSL https://raw.githubusercontent.com/yfuyfufyugufy/Enrus/main/proxy-browser/install-mac.sh | bash
   It installs to ~/enrus-proxy and runs as a login item (launchd).

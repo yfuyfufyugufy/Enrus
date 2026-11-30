@@ -1,60 +1,107 @@
 #!/bin/bash
-# Enrus proxy-browser — one-time Mac install.
-# Downloads the proxy to ~/enrus-proxy, installs it, and makes it start
-# automatically when you log in (and restart if it ever crashes).
+# Enrus proxy-browser — Mac install (also used by the "Enrus Proxy" app).
+# Downloads the proxy to ~/enrus-proxy, gets Node.js if you don't have it,
+# installs everything, and makes the proxy start automatically when you log
+# in (and restart if it ever crashes).
 #
-#   Install / update:  curl -fsSL https://raw.githubusercontent.com/yfuyfufyugufy/Enrus/main/proxy-browser/install-mac.sh | bash
-#   Uninstall:         bash ~/enrus-proxy/uninstall-mac.sh
+#   Easiest:  open the "Enrus Proxy" app (no Terminal needed)
+#   Terminal: curl -fsSL https://raw.githubusercontent.com/yfuyfufyugufy/Enrus/main/proxy-browser/install-mac.sh | bash
+#   Remove:   bash ~/enrus-proxy/uninstall-mac.sh
 set -e
 
 DIR="$HOME/enrus-proxy"
 LABEL="com.enrus.proxy-browser"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-REPO_TARBALL="https://github.com/yfuyfufyugufy/Enrus/archive/refs/heads/main.tar.gz"
+REPO_TARBALL="${ENRUS_REPO_TARBALL:-https://github.com/yfuyfufyugufy/Enrus/archive/refs/heads/main.tar.gz}"
+NODE_DIST="${ENRUS_NODE_DIST:-https://nodejs.org/dist/latest-v22.x}"
+NODE_OS="${ENRUS_NODE_OS:-darwin}"
 PORT=3000
 
-say() { printf '\n\033[1m%s\033[0m\n' "$1"; }
+# Apps opened from Finder get a very short PATH — add the usual places Node lives.
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
-# 1. Node.js
-if ! command -v node >/dev/null 2>&1; then
-  say "Node.js isn't installed."
-  echo "Download the LTS version from https://nodejs.org, install it, then run this command again."
-  exit 1
-fi
-NODE_BIN="$(command -v node)"
-NODE_MAJOR="$("$NODE_BIN" -p 'process.versions.node.split(".")[0]')"
-if [ "$NODE_MAJOR" -lt 20 ]; then
-  say "Node.js 20 or newer is needed (you have $("$NODE_BIN" -v))."
-  echo "Get the LTS version from https://nodejs.org, then run this again."
-  exit 1
-fi
+# GUI=1 (set by the app): show Mac pop-ups instead of only printing.
+notify() {
+  printf '\n\033[1m%s\033[0m\n' "$1"
+  if [ "$GUI" = "1" ]; then
+    osascript -e "display notification \"$1\" with title \"Enrus Proxy\"" >/dev/null 2>&1 || true
+  fi
+}
+finish() { # finish "ok"|"fail" "message"
+  printf '\n%s\n' "$2"
+  if [ "$GUI" = "1" ]; then
+    local icon="note"; [ "$1" = "fail" ] && icon="caution"
+    osascript -e "display dialog \"$2\" with title \"Enrus Proxy\" buttons {\"OK\"} default button 1 with icon $icon" >/dev/null 2>&1 || true
+  fi
+}
+trap 'code=$?; if [ $code -ne 0 ] && [ -z "$FINISHED" ]; then finish fail "Something went wrong while installing (error $code). Details are in $DIR/install.log"; fi' EXIT
 
-# 2. Download
-say "Downloading proxy-browser…"
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
-curl -fsSL "$REPO_TARBALL" | tar xz -C "$TMP"
-SRC="$(ls -d "$TMP"/*/proxy-browser | head -1)"
-if [ ! -f "$SRC/server.js" ]; then
-  echo "Couldn't find proxy-browser in the download."
-  exit 1
-fi
-
-# Keep your own allowlist edits if you're updating
 mkdir -p "$DIR"
+TMP="$(mktemp -d)"
+cleanup_tmp() { rm -rf "$TMP"; }
+
+# 1. Node.js — use yours if it's new enough, otherwise download a private copy
+NODE_BIN=""
+if command -v node >/dev/null 2>&1; then
+  MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+  [ "$MAJOR" -ge 20 ] && NODE_BIN="$(command -v node)"
+fi
+if [ -z "$NODE_BIN" ] && [ -x "$DIR/node/bin/node" ]; then
+  NODE_BIN="$DIR/node/bin/node"
+fi
+if [ -z "$NODE_BIN" ]; then
+  notify "Downloading Node.js (one time, about 50 MB)…"
+  case "$(uname -m)" in
+    arm64|aarch64) ARCH="arm64" ;;
+    *) ARCH="x64" ;;
+  esac
+  LINE="$(curl -fsSL "$NODE_DIST/SHASUMS256.txt" | grep " node-v[0-9.]*-$NODE_OS-$ARCH.tar.gz$" | head -1)"
+  SUM="${LINE%% *}"
+  FILE="${LINE##* }"
+  if [ -z "$FILE" ] || [ -z "$SUM" ]; then
+    FINISHED=1; finish fail "Couldn't find a Node.js download for this Mac. Install it from nodejs.org, then open this again."; exit 1
+  fi
+  curl -fsSL "$NODE_DIST/$FILE" -o "$TMP/$FILE"
+  GOT="$( (shasum -a 256 "$TMP/$FILE" 2>/dev/null || sha256sum "$TMP/$FILE") | cut -d' ' -f1)"
+  if [ "$GOT" != "$SUM" ]; then
+    FINISHED=1; finish fail "The Node.js download didn't match its checksum, so it wasn't used. Try again later."; exit 1
+  fi
+  rm -rf "$DIR/node" && mkdir -p "$DIR/node"
+  tar xzf "$TMP/$FILE" -C "$DIR/node" --strip-components 1
+  NODE_BIN="$DIR/node/bin/node"
+fi
+NODE_DIR="$(dirname "$NODE_BIN")"
+export PATH="$NODE_DIR:$PATH"
+# run npm through node directly, so it works even without an "npm" command
+NPM_CLI="$NODE_DIR/../lib/node_modules/npm/bin/npm-cli.js"
+npm_run() {
+  if [ -f "$NPM_CLI" ]; then "$NODE_BIN" "$NPM_CLI" "$@"; else npm "$@"; fi
+}
+
+# 2. Download the proxy
+notify "Downloading the Enrus proxy…"
+curl -fsSL "$REPO_TARBALL" | tar xz -C "$TMP"
+SRC="$(ls -d "$TMP"/*/proxy-browser 2>/dev/null | head -1)"
+if [ -z "$SRC" ] || [ ! -f "$SRC/server.js" ]; then
+  FINISHED=1; finish fail "Couldn't find the proxy in the download."; exit 1
+fi
 if [ -f "$DIR/server.js" ] && ! cmp -s "$DIR/server.js" "$SRC/server.js"; then
   cp "$DIR/server.js" "$DIR/server.js.backup"
-  echo "(Your old server.js was saved as server.js.backup — copy your ALLOWED_HOSTS back if you'd changed them.)"
 fi
-cp -R "$SRC"/. "$DIR"/
+# copy the proxy files (not the app/zip, not your node copy)
+for f in package.json server.js rewriter.js README.txt install-mac.sh uninstall-mac.sh; do
+  [ -f "$SRC/$f" ] && cp "$SRC/$f" "$DIR/$f"
+done
+rm -rf "$DIR/public" && cp -R "$SRC/public" "$DIR/public"
+chmod +x "$DIR"/*.sh 2>/dev/null || true
+cleanup_tmp
 
 # 3. Install packages
-say "Installing (this takes a moment the first time)…"
+notify "Installing…"
 cd "$DIR"
-npm install --omit=dev --no-audit --no-fund --loglevel=error
+npm_run install --omit=dev --no-audit --no-fund --loglevel=error
 
 # 4. Start automatically at login
-say "Setting it to start automatically…"
 mkdir -p "$HOME/Library/LaunchAgents"
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -71,7 +118,7 @@ cat > "$PLIST" <<EOF
   <key>EnvironmentVariables</key>
   <dict>
     <key>PORT</key><string>$PORT</string>
-    <key>PATH</key><string>$(dirname "$NODE_BIN"):/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>PATH</key><string>$NODE_DIR:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -80,23 +127,20 @@ cat > "$PLIST" <<EOF
 </dict>
 </plist>
 EOF
-
 launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
 sleep 1
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 
 # 5. Check
-for i in 1 2 3 4 5 6 7 8 9 10; do
+for i in $(seq 1 15); do
   if curl -fs "http://localhost:$PORT/__info" >/dev/null 2>&1; then
-    say "✅ Done! The proxy is running on port $PORT and will start by itself from now on."
-    echo "Go back to Enrus and open the browser (press Try again if it's still on the setup screen)."
-    echo "Allowed sites: edit ALLOWED_HOSTS in $DIR/server.js, then run:  launchctl kickstart -k gui/$(id -u)/$LABEL"
+    FINISHED=1
+    finish ok "✅ Done! The Enrus proxy is running and will start by itself every time you log in. Go back to Enrus and open the browser."
     exit 0
   fi
   sleep 1
 done
 
-say "Installed, but it didn't answer yet."
-echo "Look at the log for the reason:  cat $DIR/proxy.log"
-echo "(If it says the port is in use, something else is already on port $PORT.)"
+FINISHED=1
+finish fail "It installed, but the proxy didn't start. The reason is in $DIR/proxy.log (if it says the port is in use, something else is already using port $PORT)."
 exit 1
